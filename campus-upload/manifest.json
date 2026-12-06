@@ -1,0 +1,27 @@
+{
+  "filename": "WSGO-Nigang-Pixel.zip",
+  "sha256": "9dd2d298fd6303190ff686d2c837447ba14cc6eeb7f9e748aea86ae9a8532309",
+  "size": 69828748,
+  "parts": [
+    {
+      "name": "part-000.bin",
+      "sha256": "d157e9b98b31700007b11051363286821ff0258cef9582026d437a07a9c9bc18"
+    },
+    {
+      "name": "part-001.bin",
+      "sha256": "9130c4875a826911e6f0a9002278414271c6a7b416b5928e44154b03825be9b5"
+    },
+    {
+      "name": "part-002.bin",
+      "sha256": "d82f768b56db93101955e4c7882a751d58c96223bdc6453e6b9d5091bda8297f"
+    },
+    {
+      "name": "part-003.bin",
+      "sha256": "6b381e8d295f7fcf0cf2984d789ef242911604d53da2606650b90bb582841a63"
+    },
+    {
+      "name": "part-004.bin",
+      "sha256": "e10fcb96476fd1903e6d498423787a96a83b2e3ca12f9260424def4bae183efc"
+    }
+  ]
+}
