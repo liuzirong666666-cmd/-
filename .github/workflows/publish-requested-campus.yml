@@ -1,0 +1,33 @@
+name: Publish requested campus ZIP
+on:
+  push:
+    branches: [artifact-upload/nigang-pixel-20261206]
+    paths: [campus-upload/manifest.json]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and reconstruct ZIP
+        run: |
+          python - <<'PY'
+          import hashlib, json, pathlib, zipfile
+          root = pathlib.Path('campus-upload')
+          manifest = json.loads((root / 'manifest.json').read_text())
+          destination = pathlib.Path('WSGO-Nigang-Pixel.zip')
+          with destination.open('wb') as output:
+              for part in manifest['parts']:
+                  data = (root / part['name']).read_bytes()
+                  assert hashlib.sha256(data).hexdigest() == part['sha256']
+                  output.write(data)
+          assert hashlib.sha256(destination.read_bytes()).hexdigest() == manifest['sha256']
+          with zipfile.ZipFile(destination) as archive:
+              assert archive.testzip() is None
+          PY
+      - name: Upload to existing v1.0 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v1.0 WSGO-Nigang-Pixel.zip --repo "$GITHUB_REPOSITORY"
