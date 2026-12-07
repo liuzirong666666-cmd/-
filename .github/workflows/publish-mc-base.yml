@@ -1,0 +1,28 @@
+name: Publish MC base model
+on:
+  push:
+    branches: [artifact-upload/mc-base-20261207]
+    paths: [mc-model-upload/manifest.json]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract model
+        run: |
+          python - <<'PYTHON'
+          import pathlib,json,hashlib,zipfile
+          root=pathlib.Path('mc-model-upload')
+          m=json.loads((root/'manifest.json').read_text())
+          f=root/m['file']
+          assert hashlib.sha256(f.read_bytes()).hexdigest()==m['sha256']
+          with zipfile.ZipFile(f) as z:
+              assert z.testzip() is None
+              z.extractall('release-model')
+          PYTHON
+      - name: Upload model and preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v1.0 release-model/Nigang-Base-Entrance.glb mc-model-upload/entrance-preview.png --repo "$GITHUB_REPOSITORY"
