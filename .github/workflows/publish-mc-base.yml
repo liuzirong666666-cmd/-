@@ -1,4 +1,4 @@
-name: Publish MC base model
+name: Publish MC model
 on:
   push:
     branches: [artifact-upload/mc-base-20261207]
@@ -25,4 +25,4 @@ jobs:
       - name: Upload model and preview
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload v1.0 release-model/Nigang-Base-Entrance.glb mc-model-upload/entrance-preview.png --repo "$GITHUB_REPOSITORY"
+        run: gh release upload v1.0 release-model/*.glb --repo "$GITHUB_REPOSITORY"
