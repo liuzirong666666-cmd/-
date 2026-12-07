@@ -13,16 +13,19 @@ jobs:
       - name: Verify and extract model
         run: |
           python - <<'PYTHON'
-          import pathlib,json,hashlib,zipfile
+          import pathlib,json,hashlib,zipfile,shutil
           root=pathlib.Path('mc-model-upload')
           m=json.loads((root/'manifest.json').read_text())
           f=root/m['file']
           assert hashlib.sha256(f.read_bytes()).hexdigest()==m['sha256']
           with zipfile.ZipFile(f) as z:
               assert z.testzip() is None
-              z.extractall('release-model')
+              if m.get('kind')!='archive': z.extractall('release-model')
+          if m.get('kind')=='archive':
+              pathlib.Path('release-model').mkdir(exist_ok=True)
+              shutil.copy2(f,pathlib.Path('release-model')/f.name)
           PYTHON
       - name: Upload model and preview
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload v1.0 release-model/*.glb --repo "$GITHUB_REPOSITORY"
+        run: gh release upload v1.0 release-model/* --repo "$GITHUB_REPOSITORY"
