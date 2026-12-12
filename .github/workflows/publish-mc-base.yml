@@ -17,6 +17,12 @@ jobs:
           root=pathlib.Path('mc-model-upload')
           m=json.loads((root/'manifest.json').read_text())
           f=root/m['file']
+          if 'parts' in m:
+              with f.open('wb') as output:
+                  for part in m['parts']:
+                      data=(root/part['name']).read_bytes()
+                      assert hashlib.sha256(data).hexdigest()==part['sha256']
+                      output.write(data)
           assert hashlib.sha256(f.read_bytes()).hexdigest()==m['sha256']
           with zipfile.ZipFile(f) as z:
               assert z.testzip() is None
