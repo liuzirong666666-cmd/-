@@ -1,0 +1,26 @@
+extends SceneTree
+const Module = preload("res://mirror.gd")
+func _initialize() -> void:
+	var pacer = Module.MirrorPacer.new()
+	assert(pacer.advance(0.25) < 0.0)
+	assert(pacer.advance(0.25) < 0.0)
+	assert(pacer.advance(0.25) < 0.0)
+	assert(is_equal_approx(pacer.advance(0.25), 1.0))
+	var hud = Module.StatusHUD.new()
+	hud.set_status(["一", "二"])
+	assert(hud.text == "\n一\n二")
+	hud.free()
+	var scene = load("res://main.tscn").instantiate()
+	root.add_child.call_deferred(scene)
+	call_deferred("_verify", scene)
+func _verify(scene: Node) -> void:
+	await process_frame
+	assert(scene.choices.size() == 4)
+	scene._choose(scene.target)
+	assert(scene.score == 1)
+	scene.orbit.drag(Vector2(20, 10))
+	assert(scene.orbit.yaw == -10.0)
+	scene.orbit.reset_view()
+	assert(scene.orbit.yaw == 0.0)
+	print("SMOKE TEST PASSED")
+	quit(0)
