@@ -1,0 +1,26 @@
+name: Mirror module validation
+on:
+  push:
+    branches: [integration/mirror-noncombat]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot
+        run: |
+          curl --fail --location --retry 3 -o godot.zip https://github.com/godotengine/godot/releases/download/4.6-stable/Godot_v4.6-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          chmod +x Godot_v4.6-stable_linux.x86_64
+      - name: Parse and exercise standalone noncombat module
+        run: |
+          ./Godot_v4.6-stable_linux.x86_64 --headless --path mirror_integration --editor --import --quit
+          ./Godot_v4.6-stable_linux.x86_64 --headless --path mirror_integration --script res://smoke_test.gd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirror-integration-source
+          path: mirror_integration/
