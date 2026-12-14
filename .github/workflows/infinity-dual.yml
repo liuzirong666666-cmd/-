@@ -1,0 +1,192 @@
+name: Infinity standalone Android and Windows rendering test
+on:
+  push:
+    branches: [build/infinity-dual-renderer]
+    paths: ['.github/workflows/infinity-dual.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate standalone project and synthetic material maps
+        run: |
+          python -m pip install pillow numpy
+          cd lab
+          cat > project.godot <<'EOF'
+          config_version=5
+          [application]
+          config/name="无限极致 · 双端独立画质实验"
+          run/main_scene="res://main.tscn"
+          config/features=PackedStringArray("4.7", "Mobile")
+          [display]
+          window/size/viewport_width=1280
+          window/size/viewport_height=720
+          window/stretch/mode="canvas_items"
+          [rendering]
+          renderer/rendering_method="forward_plus"
+          renderer/rendering_method.mobile="mobile"
+          textures/default_filters/anisotropic_filtering_level=4
+          textures/vram_compression/import_etc2_astc=true
+          lights_and_shadows/directional_shadow/size=4096
+          lights_and_shadows/directional_shadow/soft_shadow_filter_quality=4
+          [importer_defaults]
+          texture={
+          "mipmaps/generate": true
+          }
+          EOF
+          cat > main.tscn <<'EOF'
+          [gd_scene load_steps=2 format=3]
+          [ext_resource type="Script" path="res://dual.gd" id="1"]
+          [node name="MaterialLab" type="Node3D"]
+          script = ExtResource("1")
+          EOF
+          mkdir -p materials
+          python - <<'PY'
+          from PIL import Image
+          import numpy as np
+          rng=np.random.default_rng(43)
+          n=2048
+          for key,color,rough in [('plaster',(237,235,228),220),('tile',(239,238,234),65),('granite',(130,133,136),145),('wood',(193,155,112),135)]:
+              h=rng.normal(0,1,(n,n)).astype('float32')
+              if key=='wood':
+                  x=np.arange(n,dtype='float32')[None,:]
+                  h+=3*np.sin(x*.12+np.sin(x*.009)*2)
+              if key=='granite': h*=2
+              if key=='tile': h*=.4
+              rgb=np.clip(np.array(color)[None,None,:]+h[:,:,None]*2,0,255).astype('uint8')
+              im=Image.fromarray(rgb)
+              im.save('materials/'+key+'_albedo.jpg',quality=94)
+              im.resize((8192,8192),Image.Resampling.LANCZOS).save('materials/'+key+'_8k.jpg',quality=91)
+              dy,dx=np.gradient(h)
+              normal=np.stack([-dx*.08,-dy*.08,np.ones_like(h)],axis=-1)
+              normal/=np.linalg.norm(normal,axis=-1,keepdims=True)
+              Image.fromarray(((normal*.5+.5)*255).astype('uint8')).save('materials/'+key+'_normal.png')
+              for suffix,base,scale in [('rough',rough,1),('ao',248,1),('height',128,7)]:
+                  Image.fromarray(np.clip(base+h*scale,0,255).astype('uint8')).save('materials/'+key+'_'+suffix+'.jpg',quality=93)
+          y,x=np.indices((n,n),dtype=np.float32)
+          row=(y*4/n).astype(np.int32)
+          u=(x*2/n+(row%2)*0.5)%1
+          v=(y*4/n)%1
+          edge=np.minimum(np.minimum(u,1-u)*0.5,np.minimum(v,1-v)*0.25)
+          joint=np.clip((edge-0.0015)/0.0018,0,1)
+          grain=rng.normal(0,2,(n,n)).astype(np.float32)
+          base=np.array([177,174,163])[None,None,:]+grain[:,:,None]
+          grout=np.array([115,114,109])
+          rgb=np.clip(grout+(base-grout)*joint[:,:,None],0,255).astype(np.uint8)
+          Image.fromarray(rgb).save('materials/paving_albedo.jpg',quality=96)
+          h=94+joint*(38+grain*0.9)
+          dy,dx=np.gradient(h)
+          normal=np.stack([-dx*.06,-dy*.06,np.ones_like(h)],axis=-1)
+          normal/=np.linalg.norm(normal,axis=-1,keepdims=True)
+          Image.fromarray(((normal*.5+.5)*255).astype('uint8')).save('materials/paving_normal.png')
+          Image.fromarray(np.clip(221-50*joint+grain,0,255).astype(np.uint8)).save('materials/paving_rough.jpg',quality=93)
+          Image.fromarray(np.clip(164+87*joint,0,255).astype(np.uint8)).save('materials/paving_ao.jpg',quality=93)
+          PY
+          cat > wind.gdshader <<'EOF'
+          shader_type spatial;
+          render_mode cull_disabled, diffuse_burley;
+          uniform float strength = 0.09;
+          varying float h;
+          varying float variation;
+          void vertex() {
+            vec3 w=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz;
+            h=clamp(UV.y,0.0,1.0);
+            VERTEX.x+=h*h*strength*(sin(TIME*1.25+w.x*.75+w.z*.39)+.22*sin(TIME*4.7+w.x*3.1));
+            VERTEX.z+=h*h*strength*.28*sin(TIME*.83+w.z*.61);
+            variation=fract(sin(dot(MODEL_MATRIX[3].xz,vec2(12.9898,78.233)))*43758.5453);
+          }
+          void fragment(){
+            float vein=1.0-smoothstep(0.006,0.04,abs(UV.x-0.5));
+            ALBEDO=mix(vec3(.12,.26,.055),vec3(.35,.52,.12),h)*(0.86+0.23*variation+0.07*vein);
+            ROUGHNESS=.73;
+            BACKLIGHT=vec3(.08,.12,.025);
+          }
+          EOF
+      - name: Install engine and both platform templates
+        run: |
+          set -euo pipefail
+          base=https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_linux.x86_64.zip" -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          bin=$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*' | head -n 1)
+          chmod +x "$bin"
+          echo "GODOT_BIN=$bin" >> "$GITHUB_ENV"
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_export_templates.tpz" -o "$RUNNER_TEMP/templates.zip"
+          unzip -q "$RUNNER_TEMP/templates.zip" 'templates/android_*' 'templates/windows_*' -d "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP"/templates/android_* "$RUNNER_TEMP"/templates/windows_* "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+      - name: Import, check and export both platforms
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android" "$HOME/.config/godot" "$GITHUB_WORKSPACE/out"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keyalg RSA -keysize 2048 -alias androiddebugkey -keypass android -keystore "$HOME/.android/debug.keystore" -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 10000
+          fi
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          EOF
+          cd lab
+          cat > export_presets.cfg <<'EOF'
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+          [preset.0.options]
+          gradle_build/use_gradle_build=false
+          architectures/arm64-v8a=true
+          architectures/armeabi-v7a=false
+          package/unique_name="org.infinity.materiallab"
+          package/name="无限极致材质实验"
+          package/signed=true
+          version/code=1
+          version/name="5.0-dual-test"
+          screen/immersive_mode=true
+          [preset.1]
+          name="Windows"
+          platform="Windows Desktop"
+          runnable=true
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+          [preset.1.options]
+          binary_format/architecture="x86_64"
+          binary_format/embed_pck=true
+          application/modify_resources=false
+          codesign/enable=false
+          EOF
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          "$GODOT_BIN" --headless --path . --editor --import
+          "$GODOT_BIN" --headless --path . --check-only --script dual.gd
+          "$GODOT_BIN" --headless --path . --export-debug Android "$GITHUB_WORKSPACE/out/Infinity-Standalone-V5-Android.apk"
+          test -s "$GITHUB_WORKSPACE/out/Infinity-Standalone-V5-Android.apk"
+          unzip -tq "$GITHUB_WORKSPACE/out/Infinity-Standalone-V5-Android.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          "$APKSIGNER" verify "$GITHUB_WORKSPACE/out/Infinity-Standalone-V5-Android.apk"
+          "$GODOT_BIN" --headless --path . --export-debug Windows "$GITHUB_WORKSPACE/out/Infinity-Standalone-V5-Windows.exe"
+          test -s "$GITHUB_WORKSPACE/out/Infinity-Standalone-V5-Windows.exe"
+          python -c 'from pathlib import Path; p=Path("../out/Infinity-Standalone-V5-Windows.exe"); assert p.open("rb").read(2)==b"MZ"'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Infinity-Standalone-V5-Android-Windows
+          path: out/
+          if-no-files-found: error
+      - name: Publish standalone test files after both exports pass
+        run: |
+          gh release create infinity-standalone-v5-dual out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Infinity V5 standalone Android and Windows test" --notes "Independent synthetic material and foliage test scene. Android APK signature and Windows executable header checked. No device rendering or gameplay test. Not a campus map."
