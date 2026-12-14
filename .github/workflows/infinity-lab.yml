@@ -1,0 +1,125 @@
+name: Infinity independent Android lab
+on:
+  push:
+    branches: [build/infinity-lab-android]
+    paths: ['lab/**', '.github/workflows/infinity-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate standalone project and synthetic material maps
+        run: |
+          python -m pip install pillow numpy
+          cd lab
+          cat > project.godot <<'EOF'
+          config_version=5
+          [application]
+          config/name="无限极致 材质实验"
+          run/main_scene="res://main.tscn"
+          config/features=PackedStringArray("4.7", "Mobile")
+          [display]
+          window/size/viewport_width=1280
+          window/size/viewport_height=720
+          window/stretch/mode="canvas_items"
+          [rendering]
+          renderer/rendering_method="forward_plus"
+          renderer/rendering_method.mobile="mobile"
+          textures/default_filters/anisotropic_filtering_level=4
+          textures/vram_compression/import_etc2_astc=true
+          EOF
+          cat > main.tscn <<'EOF'
+          [gd_scene load_steps=2 format=3]
+          [ext_resource type="Script" path="res://main.gd" id="1"]
+          [node name="MaterialLab" type="Node3D"]
+          script = ExtResource("1")
+          EOF
+          mkdir -p materials
+          python - <<'PY'
+          from PIL import Image
+          import numpy as np
+          rng=np.random.default_rng(43)
+          n=2048
+          for key,color,rough in [('plaster',(237,235,228),220),('tile',(239,238,234),65),('granite',(130,133,136),145),('wood',(193,155,112),135)]:
+              h=rng.normal(0,1,(n,n)).astype('float32')
+              if key=='wood':
+                  x=np.arange(n,dtype='float32')[None,:]
+                  h+=3*np.sin(x*.12+np.sin(x*.009)*2)
+              if key=='granite': h*=2
+              if key=='tile': h*=.4
+              rgb=np.clip(np.array(color)[None,None,:]+h[:,:,None]*2,0,255).astype('uint8')
+              im=Image.fromarray(rgb)
+              im.save('materials/'+key+'_albedo.jpg',quality=94)
+              im.resize((8192,8192),Image.Resampling.LANCZOS).save('materials/'+key+'_8k.jpg',quality=91)
+              dy,dx=np.gradient(h)
+              normal=np.stack([-dx*.08,-dy*.08,np.ones_like(h)],axis=-1)
+              normal/=np.linalg.norm(normal,axis=-1,keepdims=True)
+              Image.fromarray(((normal*.5+.5)*255).astype('uint8')).save('materials/'+key+'_normal.png')
+              for suffix,base,scale in [('rough',rough,1),('ao',248,1),('height',128,7)]:
+                  Image.fromarray(np.clip(base+h*scale,0,255).astype('uint8')).save('materials/'+key+'_'+suffix+'.jpg',quality=93)
+          PY
+      - name: Install engine and Android templates
+        run: |
+          set -euo pipefail
+          base=https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_linux.x86_64.zip" -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          bin=$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*' | head -n 1)
+          chmod +x "$bin"
+          echo "GODOT_BIN=$bin" >> "$GITHUB_ENV"
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_export_templates.tpz" -o "$RUNNER_TEMP/templates.zip"
+          unzip -q "$RUNNER_TEMP/templates.zip" 'templates/android_*' -d "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP"/templates/android_* "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+      - name: Import, check and export Android
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android" "$HOME/.config/godot" "$GITHUB_WORKSPACE/out"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keyalg RSA -keysize 2048 -alias androiddebugkey -keypass android -keystore "$HOME/.android/debug.keystore" -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 10000
+          fi
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          EOF
+          cd lab
+          cat > export_presets.cfg <<'EOF'
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          export_path=""
+          [preset.0.options]
+          gradle_build/use_gradle_build=false
+          architectures/arm64-v8a=true
+          architectures/armeabi-v7a=false
+          package/unique_name="org.infinity.materiallab"
+          package/name="无限极致材质实验"
+          package/signed=true
+          version/code=1
+          version/name="3.1"
+          screen/immersive_mode=true
+          EOF
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          "$GODOT_BIN" --headless --path . --editor --import
+          "$GODOT_BIN" --headless --path . --check-only --script main.gd
+          "$GODOT_BIN" --headless --path . --export-debug Android "$GITHUB_WORKSPACE/out/Infinity-Lab-3.1.apk"
+          test -s "$GITHUB_WORKSPACE/out/Infinity-Lab-3.1.apk"
+          unzip -tq "$GITHUB_WORKSPACE/out/Infinity-Lab-3.1.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          "$APKSIGNER" verify "$GITHUB_WORKSPACE/out/Infinity-Lab-3.1.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Infinity-Lab-Android
+          path: out/*.apk
+          if-no-files-found: error
