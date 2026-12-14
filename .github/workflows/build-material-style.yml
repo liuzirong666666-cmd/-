@@ -1,0 +1,109 @@
+name: Android material style restoration
+on:
+  push:
+    branches: [build/material-style-android]
+    paths: ['cloud/**', '.github/workflows/build-material-style.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get original private release
+        run: gh release download v1.0 --repo "$GITHUB_REPOSITORY" --pattern Nigang-Walk-24.apk --dir "$RUNNER_TEMP"
+      - name: Recover editable project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gdre" "$RUNNER_TEMP/recovered"
+          curl -fL --retry 3 https://github.com/GDRETools/gdsdecomp/releases/download/v2.7.4/GDRE_tools-v2.7.4-linux.zip -o "$RUNNER_TEMP/gdre.zip"
+          unzip -q "$RUNNER_TEMP/gdre.zip" -d "$RUNNER_TEMP/gdre"
+          GDRE=$(find "$RUNNER_TEMP/gdre" -type f \( -iname 'gdre_tools*' -o -iname '*x86_64*' \) ! -name '*.pck' ! -name '*.so' ! -name '*.txt' | head -n 1)
+          test -n "$GDRE"
+          chmod +x "$GDRE"
+          "$GDRE" --headless --recover="$RUNNER_TEMP/Nigang-Walk-24.apk" --output="$RUNNER_TEMP/recovered"
+          test -f "$RUNNER_TEMP/recovered/project.godot"
+          test -f "$RUNNER_TEMP/recovered/walk.gd"
+          test -f "$RUNNER_TEMP/recovered/page0.bin"
+          python cloud/apply_visual_quality.py "$RUNNER_TEMP/recovered"
+          python -m pip install pillow numpy
+          python cloud/apply_ambient.py "$RUNNER_TEMP/recovered"
+          python cloud/restore_surface_style.py "$RUNNER_TEMP/recovered"
+          rm -rf "$RUNNER_TEMP/recovered/.godot"
+      - name: Install Godot 4.7.2 and export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          base=https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_linux.x86_64.zip" -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          bin=$(find "$RUNNER_TEMP/godot" -type f -name 'Godot*' | head -n 1)
+          chmod +x "$bin"
+          echo "GODOT_BIN=$bin" >> "$GITHUB_ENV"
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_export_templates.tpz" -o "$RUNNER_TEMP/templates.zip"
+          unzip -q "$RUNNER_TEMP/templates.zip" 'templates/android_*' -d "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP"/templates/android_* "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+      - name: Configure Android signing and export
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android" "$HOME/.config/godot" "$GITHUB_WORKSPACE/out"
+          keytool -genkeypair -keyalg RSA -keysize 2048 -alias androiddebugkey -keypass android -keystore "$HOME/.android/debug.keystore" -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 10000
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          EOF
+          cd "$RUNNER_TEMP/recovered"
+          cat > export_presets.cfg <<'EOF'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          include_filter="*.bin,*.txt"
+          exclude_filter="assets.sparsepck,_cl_,gdre_export.log,dexopt/*"
+          export_path=""
+
+          [preset.0.options]
+
+          gradle_build/use_gradle_build=false
+          architectures/arm64-v8a=true
+          architectures/armeabi-v7a=false
+          architectures/x86=false
+          architectures/x86_64=false
+          package/unique_name="org.nigang.campuswalk.styletest"
+          package/name="材质风格恢复版"
+          package/signed=true
+          version/code=1
+          version/name="24.4-style-test"
+          screen/immersive_mode=true
+          EOF
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          "$GODOT_BIN" --headless --path . --editor --import
+          "$GODOT_BIN" --headless --path . --check-only --script walk.gd
+          "$GODOT_BIN" --headless --path . --export-debug Android "$GITHUB_WORKSPACE/out/Nigang-Walk-24-Material-Style.apk"
+          test -s "$GITHUB_WORKSPACE/out/Nigang-Walk-24-Material-Style.apk"
+          unzip -tq "$GITHUB_WORKSPACE/out/Nigang-Walk-24-Material-Style.apk"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify "$GITHUB_WORKSPACE/out/Nigang-Walk-24-Material-Style.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Android-Material-Style
+          path: out/*.apk
+          if-no-files-found: error
+      - name: Publish separate test APK to existing release
+        run: gh release upload v1.0 out/Nigang-Walk-24-Material-Style.apk --repo "$GITHUB_REPOSITORY"
